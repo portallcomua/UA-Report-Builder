@@ -1,0 +1,26 @@
+name: Build plugin ZIP
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate PHP syntax
+        run: php -l ua-report-builder.php
+      - name: Package installable plugin
+        run: |
+          mkdir -p build/ua-report-builder
+          cp ua-report-builder.php readme.txt build/ua-report-builder/
+          cd build
+          zip -r ../ua-report-builder-1.0.0.zip ua-report-builder
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ua-report-builder-1.0.0
+          path: ua-report-builder-1.0.0.zip
+          if-no-files-found: error
