@@ -1,0 +1,285 @@
+<?php
+/**
+ * Plugin Name: UA Report Builder
+ * Plugin URI: https://github.com/portallcomua/UA-Report-Builder
+ * Description: Visual report builder for UA Project Manager with form/table views, safe project editing and print-ready reports.
+ * Version: 1.0.0
+ * Author: UAServer
+ * Author URI: https://uaserver.pp.ua/
+ * Requires at least: 6.0
+ * Requires PHP: 7.4
+ * Text Domain: ua-report-builder
+ * Update URI: https://github.com/portallcomua/UA-Report-Builder
+ */
+
+if (!defined('ABSPATH')) { exit; }
+
+define('UARB_VERSION', '1.0.0');
+define('UARB_FILE', __FILE__);
+define('UARB_PATH', plugin_dir_path(__FILE__));
+
+final class UA_Report_Builder {
+    const DB_VERSION = '1.0.0';
+    const TABLE_SUFFIX = 'uarb_reports';
+
+    private static $instance = null;
+    private $notice = '';
+
+    public static function instance() {
+        if (self::$instance === null) { self::$instance = new self(); }
+        return self::$instance;
+    }
+
+    private function __construct() {
+        register_activation_hook(UARB_FILE, array($this, 'activate'));
+        add_action('admin_menu', array($this, 'admin_menu'), 99);
+        add_action('admin_post_uarb_save_report', array($this, 'save_report'));
+        add_action('admin_post_uarb_delete_report', array($this, 'delete_report'));
+        add_action('admin_post_uarb_update_project', array($this, 'update_project'));
+        add_action('admin_notices', array($this, 'dependency_notice'));
+    }
+
+    private function table() {
+        global $wpdb;
+        return $wpdb->prefix . self::TABLE_SUFFIX;
+    }
+
+    public function activate() {
+        global $wpdb;
+        require_once ABSPATH . 'wp-admin/includes/upgrade.php';
+        $table = $this->table();
+        $charset = $wpdb->get_charset_collate();
+        dbDelta("CREATE TABLE {$table} (
+            id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+            title varchar(190) NOT NULL,
+            source varchar(30) NOT NULL DEFAULT 'projects',
+            fields longtext NOT NULL,
+            created_at datetime NOT NULL,
+            updated_at datetime NOT NULL,
+            PRIMARY KEY  (id),
+            KEY source (source)
+        ) {$charset};");
+        update_option('uarb_db_version', self::DB_VERSION, false);
+    }
+
+    private function uapm_ready() {
+        return class_exists('UAPM_Projects') && defined('UAPM_VERSION');
+    }
+
+    private function can_manage() {
+        return current_user_can('manage_options') ||
+            current_user_can('uapm_manage_projects') ||
+            current_user_can('uapm_manage_payments');
+    }
+
+    public function admin_menu() {
+        if (!$this->can_manage()) { return; }
+        $parent = $this->uapm_ready() ? 'uapm' : 'tools.php';
+        add_submenu_page($parent, 'Конструктор звітів', 'Конструктор звітів', 'manage_options', 'ua-report-builder', array($this, 'render'));
+    }
+
+    public function dependency_notice() {
+        if (!$this->can_manage() || $this->uapm_ready()) { return; }
+        echo '<div class="notice notice-warning"><p><strong>UA Report Builder:</strong> UA Project Manager не активний або його API недоступне. Дані не змінюються. Активуйте сумісну версію UAPM.</p></div>';
+    }
+
+    private function fields($source) {
+        if ($source === 'payments') {
+            return array(
+                'id' => 'ID платежу', 'project_name' => 'Проєкт', 'customer_email' => 'Email клієнта',
+                'amount' => 'Сума рахунку', 'received_amount' => 'Отримано', 'currency' => 'Валюта',
+                'payment_status' => 'Статус платежу', 'activation_status' => 'Статус активації',
+                'payment_method' => 'Спосіб оплати', 'paid_at' => 'Дата оплати', 'created_at' => 'Створено'
+            );
+        }
+        return array(
+            'id' => 'ID (тільки читання)', 'name' => 'Назва проєкту', 'description' => 'Опис',
+            'version' => 'Версія', 'author' => 'Автор', 'website_url' => 'Сайт',
+            'documentation_url' => 'Документація', 'github_repository' => 'GitHub репозиторій',
+            'github_branch' => 'GitHub гілка', 'logo_url' => 'URL логотипа',
+            'slug' => 'Slug (тільки читання)', 'project_key' => 'Project key (тільки читання)',
+            'project_type' => 'Тип (тільки читання)', 'status' => 'Статус (тільки читання)',
+            'created_at' => 'Створено', 'updated_at' => 'Оновлено'
+        );
+    }
+
+    private function editable_project_fields() {
+        return array('name','description','version','author','website_url','documentation_url','github_repository','github_branch','logo_url');
+    }
+
+    private function reports() {
+        global $wpdb;
+        return $wpdb->get_results("SELECT * FROM " . $this->table() . " ORDER BY updated_at DESC", ARRAY_A);
+    }
+
+    private function report($id) {
+        global $wpdb;
+        return $wpdb->get_row($wpdb->prepare("SELECT * FROM " . $this->table() . " WHERE id = %d", absint($id)), ARRAY_A);
+    }
+
+    public function save_report() {
+        if (!$this->can_manage()) { wp_die('Недостатньо прав.'); }
+        check_admin_referer('uarb_save_report');
+        global $wpdb;
+        $id = absint($_POST['report_id'] ?? 0);
+        $title = sanitize_text_field(wp_unslash($_POST['title'] ?? ''));
+        $source = sanitize_key(wp_unslash($_POST['source'] ?? 'projects'));
+        if (!in_array($source, array('projects','payments'), true)) { $source = 'projects'; }
+        $allowed = array_keys($this->fields($source));
+        $selected = array_map('sanitize_key', (array) ($_POST['fields'] ?? array()));
+        $selected = array_values(array_unique(array_intersect($selected, $allowed)));
+        if (!$title || !$selected) {
+            wp_safe_redirect(add_query_arg(array('page'=>'ua-report-builder','message'=>'missing'), admin_url('admin.php'))); exit;
+        }
+        $record = array('title'=>$title, 'source'=>$source, 'fields'=>wp_json_encode($selected), 'updated_at'=>current_time('mysql'));
+        if ($id) {
+            $wpdb->update($this->table(), $record, array('id'=>$id), array('%s','%s','%s','%s'), array('%d'));
+        } else {
+            $record['created_at'] = current_time('mysql');
+            $wpdb->insert($this->table(), $record, array('%s','%s','%s','%s','%s'));
+        }
+        wp_safe_redirect(add_query_arg(array('page'=>'ua-report-builder','message'=>'saved'), admin_url('admin.php'))); exit;
+    }
+
+    public function delete_report() {
+        if (!$this->can_manage()) { wp_die('Недостатньо прав.'); }
+        check_admin_referer('uarb_delete_report');
+        global $wpdb;
+        $wpdb->delete($this->table(), array('id'=>absint($_GET['id'] ?? 0)), array('%d'));
+        wp_safe_redirect(add_query_arg(array('page'=>'ua-report-builder','message'=>'deleted'), admin_url('admin.php'))); exit;
+    }
+
+    public function update_project() {
+        if (!$this->can_manage() || !$this->uapm_ready()) { wp_die('Редагування недоступне.'); }
+        check_admin_referer('uarb_update_project');
+        $id = absint($_POST['project_id'] ?? 0);
+        $project = UAPM_Projects::get($id);
+        if (!$project) { wp_die('Проєкт не знайдено.'); }
+        $allowed = $this->editable_project_fields();
+        $data = array();
+        foreach ($allowed as $key) {
+            $data[$key] = isset($_POST[$key]) ? wp_unslash($_POST[$key]) : (string) $project->$key;
+        }
+        // Immutable identity, keys, project type, status and all payment/Freemius values are never accepted from the request.
+        $data['slug'] = (string) $project->slug;
+        $data['project_key'] = (string) $project->project_key;
+        $data['project_type'] = (string) $project->project_type;
+        $data['status'] = (string) $project->status;
+        $result = UAPM_Projects::update($id, $data);
+        if (is_wp_error($result)) {
+            wp_safe_redirect(add_query_arg(array('page'=>'ua-report-builder','report'=>absint($_POST['report_id'] ?? 0),'message'=>'update_error'), admin_url('admin.php'))); exit;
+        }
+        wp_safe_redirect(add_query_arg(array('page'=>'ua-report-builder','report'=>absint($_POST['report_id'] ?? 0),'message'=>'updated'), admin_url('admin.php'))); exit;
+    }
+
+    private function rows($report) {
+        global $wpdb;
+        if (!$this->uapm_ready()) { return array(); }
+        if ($report['source'] === 'payments') {
+            // Read-only query against the payment table whose schema is defined by UAPM_Payments::install_schema().
+            $payments = $wpdb->prefix . 'uapm_payments';
+            $projects = $wpdb->prefix . 'uapm_projects';
+            $exists = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($payments)));
+            if ($exists !== $payments) { return array(); }
+            return $wpdb->get_results("SELECT p.*, pr.name AS project_name FROM {$payments} p LEFT JOIN {$projects} pr ON pr.id = p.project_id ORDER BY p.id DESC LIMIT 500", ARRAY_A);
+        }
+        $all = array();
+        $offset = 0;
+        do {
+            $batch = UAPM_Projects::get_all(array('limit'=>200,'offset'=>$offset,'orderby'=>'id','order'=>'DESC'));
+            foreach ((array)$batch as $row) { $all[] = (array)$row; }
+            $count = count((array)$batch);
+            $offset += $count;
+        } while ($count === 200 && $offset < 5000);
+        return $all;
+    }
+
+    private function cell($row, $key) {
+        $value = isset($row[$key]) ? $row[$key] : '';
+        if (is_scalar($value)) { return (string)$value; }
+        return '';
+    }
+
+    public function render() {
+        if (!$this->can_manage()) { wp_die('Недостатньо прав.'); }
+        $id = absint($_GET['report'] ?? 0);
+        $report = $id ? $this->report($id) : null;
+        $editing = isset($_GET['edit']);
+        $source = $report ? $report['source'] : sanitize_key($_GET['source'] ?? 'projects');
+        if (!in_array($source, array('projects','payments'), true)) { $source = 'projects'; }
+        $fields = $this->fields($source);
+        $selected = $report ? json_decode($report['fields'], true) : array('name','version','github_repository','status');
+        if (!is_array($selected)) { $selected = array(); }
+        $message = sanitize_key($_GET['message'] ?? '');
+        echo '<div class="wrap uarb-wrap"><h1>UA Report Builder</h1>';
+        if ($message) {
+            $messages = array('saved'=>'Звіт збережено.','deleted'=>'Звіт видалено.','updated'=>'Дані проєкту оновлено.','missing'=>'Вкажіть назву та хоча б одне поле.','update_error'=>'Не вдалося оновити проєкт через API UAPM.');
+            if (isset($messages[$message])) { echo '<div class="notice notice-info is-dismissible"><p>'.esc_html($messages[$message]).'</p></div>'; }
+        }
+        echo '<style>
+        .uarb-wrap{max-width:1500px}.uarb-panel{background:#fff;border:1px solid #dcdcde;border-radius:10px;padding:18px;margin:16px 0}
+        .uarb-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0}.uarb-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}
+        .uarb-fields label{display:flex;gap:8px;align-items:center;background:#f6f7f7;padding:10px;border-radius:6px}
+        .uarb-switch button{margin-right:6px}.uarb-switch .active{background:#135e96;color:#fff;border-color:#135e96}
+        .uarb-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}.uarb-record{border:1px solid #dcdcde;border-radius:8px;padding:14px;background:#fff;break-inside:avoid}
+        .uarb-record h3{margin:0 0 12px}.uarb-field{padding:7px 0;border-bottom:1px solid #eee;overflow-wrap:anywhere}.uarb-field strong{display:block;color:#646970;font-size:12px;margin-bottom:3px}
+        .uarb-table-wrap{overflow:auto}.uarb-table-wrap table{border-collapse:collapse;width:100%;background:#fff}.uarb-table-wrap th,.uarb-table-wrap td{border:1px solid #dcdcde;padding:9px;text-align:left;vertical-align:top}
+        .uarb-table-wrap th{background:#f0f0f1}.uarb-builder-list{display:flex;flex-wrap:wrap;gap:8px}.uarb-builder-list label{cursor:move}
+        @media print{#adminmenumain,#wpadminbar,#wpfooter,.notice,.uarb-no-print,.wrap>h1{display:none!important}#wpcontent{margin:0!important;padding:0!important}.uarb-wrap{max-width:none!important;margin:0!important}.uarb-panel{border:0!important;padding:0!important}.uarb-record{box-shadow:none!important}}
+        </style>';
+        echo '<div class="uarb-panel uarb-no-print"><h2>Мої звіти</h2><p>Відкрийте збережений звіт або створіть новий макет.</p><div class="uarb-toolbar">';
+        foreach ($this->reports() as $saved) {
+            echo '<a class="button" href="'.esc_url(add_query_arg(array('page'=>'ua-report-builder','report'=>(int)$saved['id']),admin_url('admin.php'))).'">'.esc_html($saved['title']).'</a>';
+        }
+        echo '<a class="button button-primary" href="'.esc_url(admin_url('admin.php?page=ua-report-builder&new=1')).'">+ Створити звіт</a></div></div>';
+
+        if (isset($_GET['new']) || $editing || !$report) {
+            $edit_id = $editing && $report ? (int)$report['id'] : 0;
+            echo '<div class="uarb-panel uarb-no-print"><h2>'.($edit_id?'Налаштувати звіт':'Новий звіт').'</h2>';
+            echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="uarb_save_report"><input type="hidden" name="report_id" value="'.$edit_id.'">';
+            wp_nonce_field('uarb_save_report');
+            echo '<p><label><strong>Назва звіту</strong><br><input class="regular-text" required name="title" value="'.esc_attr($report['title'] ?? '').'"></label></p>';
+            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="this.form.submitSource.value=1;this.form.submit()"><option value="projects" '.selected($source,'projects',false).'>Проєкти</option><option value="payments" '.selected($source,'payments',false).'>Платежі</option></select></label></p>';
+            echo '<h3>Оберіть поля звіту</h3><div class="uarb-fields">';
+            foreach ($fields as $key=>$label) {
+                echo '<label><input type="checkbox" name="fields[]" value="'.esc_attr($key).'" '.checked(in_array($key,$selected,true),true,false).'>'.esc_html($label).'</label>';
+            }
+            echo '</div><p class="description">Порядок полів у звіті відповідає порядку нижче. У звіті можна перемикатися між формою та таблицею.</p>';
+            echo '<p><button class="button button-primary">Зберегти макет</button></p></form></div>';
+        }
+
+        if ($report && !$editing) {
+            $rows = $this->rows($report);
+            $selected = array_values(array_intersect((array)$selected, array_keys($fields)));
+            echo '<div class="uarb-panel"><div class="uarb-toolbar uarb-no-print"><div><h2 style="margin:0">'.esc_html($report['title']).'</h2><span class="description">Записів: '.count($rows).' · Оновлено: '.esc_html($report['updated_at']).'</span></div><span style="flex:1"></span>';
+            echo '<a class="button" href="'.esc_url(admin_url('admin.php?page=ua-report-builder&report='.$id.'&edit=1')).'">Налаштувати</a><div class="uarb-switch"><button type="button" class="button active" data-view="form">Форма</button><button type="button" class="button" data-view="table">Таблиця</button></div><button type="button" class="button button-primary" onclick="window.print()">Роздрукувати</button></div>';
+            echo '<div id="uarb-form-view" class="uarb-cards">';
+            foreach ($rows as $index=>$row) {
+                $heading = $report['source']==='projects' ? ($row['name'] ?? 'Проєкт') : ('Платіж #'.($row['id'] ?? ''));
+                echo '<article class="uarb-record"><h3>'.esc_html($heading).'</h3>';
+                foreach ($selected as $key) {
+                    echo '<div class="uarb-field"><strong>'.esc_html($fields[$key] ?? $key).'</strong>'.esc_html($this->cell($row,$key)).'</div>';
+                }
+                if ($report['source']==='projects' && $this->uapm_ready() && $this->can_manage()) {
+                    echo '<details class="uarb-no-print"><summary>Редагувати дозволені поля</summary><form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="uarb_update_project"><input type="hidden" name="project_id" value="'.absint($row['id']).'"><input type="hidden" name="report_id" value="'.$id.'">';
+                    wp_nonce_field('uarb_update_project');
+                    foreach ($this->editable_project_fields() as $key) {
+                        echo '<p><label><strong>'.esc_html($fields[$key]).'</strong><br><input class="large-text" name="'.esc_attr($key).'" value="'.esc_attr($row[$key] ?? '').'"></label></p>';
+                    }
+                    echo '<button class="button button-secondary">Зберегти дозволені поля</button></form></details>';
+                }
+                echo '</article>';
+            }
+            if (!$rows) { echo '<p>За цим звітом поки немає даних або UAPM недоступний.</p>'; }
+            echo '</div><div id="uarb-table-view" class="uarb-table-wrap" hidden><table><thead><tr>';
+            foreach ($selected as $key) { echo '<th>'.esc_html($fields[$key] ?? $key).'</th>'; }
+            echo '</tr></thead><tbody>';
+            foreach ($rows as $row) { echo '<tr>'; foreach ($selected as $key) { echo '<td>'.esc_html($this->cell($row,$key)).'</td>'; } echo '</tr>'; }
+            echo '</tbody></table></div></div>';
+            echo '<script>(function(){var f=document.getElementById("uarb-form-view"),t=document.getElementById("uarb-table-view");document.querySelectorAll("[data-view]").forEach(function(b){b.addEventListener("click",function(){var table=b.getAttribute("data-view")==="table";f.hidden=table;t.hidden=!table;document.querySelectorAll("[data-view]").forEach(function(x){x.classList.toggle("active",x===b);});});});})();</script>';
+        }
+        echo '</div>';
+    }
+}
+
+UA_Report_Builder::instance();
