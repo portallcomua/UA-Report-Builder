@@ -239,12 +239,12 @@ final class UA_Report_Builder {
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="uarb_save_report"><input type="hidden" name="report_id" value="'.$edit_id.'">';
             wp_nonce_field('uarb_save_report');
             echo '<p><label><strong>Назва звіту</strong><br><input class="regular-text" required name="title" value="'.esc_attr($report['title'] ?? '').'"></label></p>';
-            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="this.form.submitSource.value=1;this.form.submit()"><option value="projects" '.selected($source,'projects',false).'>Проєкти</option><option value="payments" '.selected($source,'payments',false).'>Платежі</option></select></label></p>';
+            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="window.location.href=this.value===&quot;payments&quot;?&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=payments')).'&quot;:&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=projects')).'&quot;"><option value="projects" '.selected($source,'projects',false).'>Проєкти</option><option value="payments" '.selected($source,'payments',false).'>Платежі</option></select></label></p>';
             echo '<h3>Оберіть поля звіту</h3><div class="uarb-fields">';
             foreach ($fields as $key=>$label) {
-                echo '<label><input type="checkbox" name="fields[]" value="'.esc_attr($key).'" '.checked(in_array($key,$selected,true),true,false).'>'.esc_html($label).'</label>';
+                echo '<label draggable="true" data-uarb-field="1"><input type="checkbox" name="fields[]" value="'.esc_attr($key).'" '.checked(in_array($key,$selected,true),true,false).'>'.esc_html($label).' <span class="description">↕</span></label>';
             }
-            echo '</div><p class="description">Порядок полів у звіті відповідає порядку нижче. У звіті можна перемикатися між формою та таблицею.</p>';
+            echo '</div><p class="description">Перетягуйте поля мишкою, щоб змінити їх порядок. Порядок буде збережено у звіті. У звіті можна перемикатися між формою та таблицею.</p><script>(function(){var box=document.querySelector(".uarb-fields"),drag=null;if(!box)return;box.querySelectorAll("[data-uarb-field]").forEach(function(item){item.addEventListener("dragstart",function(){drag=item;item.style.opacity=".45";});item.addEventListener("dragend",function(){item.style.opacity="1";drag=null;});item.addEventListener("dragover",function(e){e.preventDefault();if(drag&&drag!==item){var r=item.getBoundingClientRect();box.insertBefore(drag,e.clientY<r.top+r.height/2?item:item.nextSibling);}});});})();</script>';
             echo '<p><button class="button button-primary">Зберегти макет</button></p></form></div>';
         }
 
