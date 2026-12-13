@@ -68,20 +68,66 @@ final class UA_Report_Builder {
 
     private function can_manage() {
         return current_user_can('manage_options') ||
+            current_user_can('manage_woocommerce') ||
+            current_user_can('edit_others_posts') ||
             current_user_can('uapm_manage_projects') ||
             current_user_can('uapm_manage_payments');
     }
 
+    private function menu_capability() {
+        foreach (array('manage_options','manage_woocommerce','edit_others_posts','uapm_manage_projects','uapm_manage_payments') as $cap) {
+            if (current_user_can($cap)) { return $cap; }
+        }
+        return 'manage_options';
+    }
+
     public function admin_menu() {
         if (!$this->can_manage()) { return; }
-        $parent = $this->uapm_ready() ? 'uapm' : 'tools.php';
-        $capability = current_user_can('manage_options') ? 'manage_options' : (current_user_can('uapm_manage_projects') ? 'uapm_manage_projects' : 'uapm_manage_payments');
-        add_submenu_page($parent, 'Конструктор звітів', 'Конструктор звітів', $capability, 'ua-report-builder', array($this, 'render'));
+        // Independent top-level menu: never register inside UA Project Manager.
+        add_menu_page(
+            'UA Report Builder',
+            'UA Report Builder',
+            $this->menu_capability(),
+            'ua-report-builder',
+            array($this, 'render'),
+            'dashicons-chart-bar',
+            58
+        );
+    }
+
+    private function available_sources() {
+        $sources = array(
+            'projects' => 'UAPM: Проєкти',
+            'payments' => 'UAPM: Платежі',
+            'posts' => 'WordPress: Записи',
+            'pages' => 'WordPress: Сторінки',
+            'media' => 'WordPress: Медіафайли',
+            'users' => 'WordPress: Користувачі',
+            'comments' => 'WordPress: Коментарі'
+        );
+        if (!$this->uapm_ready()) {
+            unset($sources['projects'], $sources['payments']);
+        }
+        if (!function_exists('wc_get_orders') || !class_exists('WooCommerce')) {
+            // Keep WooCommerce adapters hidden until WooCommerce is active.
+        } else {
+            $sources['wc_orders'] = 'WooCommerce: Замовлення';
+            $sources['wc_products'] = 'WooCommerce: Товари';
+        }
+        if (post_type_exists('hp_listing')) {
+            $sources['hp_listings'] = 'HivePress: Оголошення';
+        }
+        $excluded = array('post','page','attachment','hp_listing','product','shop_order','shop_coupon');
+        foreach (get_post_types(array('public'=>true), 'objects') as $type) {
+            if (in_array($type->name, $excluded, true)) { continue; }
+            $sources['cpt_' . sanitize_key($type->name)] = 'WordPress: ' . $type->labels->name;
+        }
+        return $sources;
     }
 
     public function dependency_notice() {
-        if (!$this->can_manage() || $this->uapm_ready()) { return; }
-        echo '<div class="notice notice-warning"><p><strong>UA Report Builder:</strong> UA Project Manager не активний або його API недоступне. Дані не змінюються. Активуйте сумісну версію UAPM.</p></div>';
+        if (!$this->can_manage()) { return; }
+        echo '<div class="notice notice-warning"><p><strong>UA Report Builder:</strong> UA Project Manager не активний. Звіти WordPress, WooCommerce та HivePress доступні незалежно від UAPM; джерела UAPM приховані.</p></div>';
     }
 
     private function fields($source) {
@@ -93,14 +139,34 @@ final class UA_Report_Builder {
                 'payment_method' => 'Спосіб оплати', 'paid_at' => 'Дата оплати', 'created_at' => 'Створено'
             );
         }
+        if ($source === 'wc_orders') {
+            return array('id'=>'ID замовлення','number'=>'Номер','status'=>'Статус','total'=>'Сума','currency'=>'Валюта','date_created'=>'Дата створення','date_paid'=>'Дата оплати','customer_id'=>'ID клієнта','billing_email'=>'Email покупця','billing_name'=>'Покупець','payment_method'=>'Метод оплати','transaction_id'=>'ID транзакції','items'=>'Товари');
+        }
+        if ($source === 'wc_products') {
+            return array('id'=>'ID товару','name'=>'Назва','sku'=>'Артикул','type'=>'Тип товару','status'=>'Статус','price'=>'Ціна','regular_price'=>'Звичайна ціна','sale_price'=>'Акційна ціна','stock_status'=>'Наявність','stock_quantity'=>'Кількість на складі','date_created'=>'Дата створення','permalink'=>'Посилання');
+        }
+        if ($source === 'users') {
+            return array('id'=>'ID користувача','display_name'=>'Ім’я','user_login'=>'Логін','user_email'=>'Email','roles'=>'Ролі','user_registered'=>'Дата реєстрації','posts_count'=>'Кількість записів');
+        }
+        if ($source === 'comments') {
+            return array('id'=>'ID коментаря','post_title'=>'Запис','author'=>'Автор','author_email'=>'Email автора','content'=>'Текст','approved'=>'Статус','date'=>'Дата','type'=>'Тип');
+        }
+        if (in_array($source, array('projects'), true)) {
+            return array(
+                'id' => 'ID (тільки читання)', 'name' => 'Назва проєкту', 'description' => 'Опис',
+                'version' => 'Версія', 'author' => 'Автор', 'website_url' => 'Сайт',
+                'documentation_url' => 'Документація', 'github_repository' => 'GitHub репозиторій',
+                'github_branch' => 'GitHub гілка', 'logo_url' => 'URL логотипа',
+                'slug' => 'Slug (тільки читання)', 'project_key' => 'Project key (тільки читання)',
+                'project_type' => 'Тип (тільки читання)', 'status' => 'Статус (тільки читання)',
+                'created_at' => 'Створено', 'updated_at' => 'Оновлено'
+            );
+        }
         return array(
-            'id' => 'ID (тільки читання)', 'name' => 'Назва проєкту', 'description' => 'Опис',
-            'version' => 'Версія', 'author' => 'Автор', 'website_url' => 'Сайт',
-            'documentation_url' => 'Документація', 'github_repository' => 'GitHub репозиторій',
-            'github_branch' => 'GitHub гілка', 'logo_url' => 'URL логотипа',
-            'slug' => 'Slug (тільки читання)', 'project_key' => 'Project key (тільки читання)',
-            'project_type' => 'Тип (тільки читання)', 'status' => 'Статус (тільки читання)',
-            'created_at' => 'Створено', 'updated_at' => 'Оновлено'
+            'id'=>'ID','title'=>'Заголовок','content'=>'Вміст','excerpt'=>'Короткий опис',
+            'status'=>'Статус','type'=>'Тип','author'=>'Автор','slug'=>'Slug',
+            'date'=>'Дата публікації','modified'=>'Дата зміни','permalink'=>'Посилання',
+            'comment_count'=>'Кількість коментарів'
         );
     }
 
@@ -175,24 +241,96 @@ final class UA_Report_Builder {
 
     private function rows($report) {
         global $wpdb;
-        if (!$this->uapm_ready()) { return array(); }
-        if ($report['source'] === 'payments') {
-            // Read-only query against the payment table whose schema is defined by UAPM_Payments::install_schema().
+        $source = $report['source'];
+        if ($source === 'payments') {
+            if (!$this->uapm_ready()) { return array(); }
             $payments = $wpdb->prefix . 'uapm_payments';
             $projects = $wpdb->prefix . 'uapm_projects';
             $exists = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($payments)));
             if ($exists !== $payments) { return array(); }
             return $wpdb->get_results("SELECT p.*, pr.name AS project_name FROM {$payments} p LEFT JOIN {$projects} pr ON pr.id = p.project_id ORDER BY p.id DESC LIMIT 500", ARRAY_A);
         }
-        $all = array();
-        $offset = 0;
-        do {
-            $batch = UAPM_Projects::get_all(array('limit'=>200,'offset'=>$offset,'orderby'=>'id','order'=>'DESC'));
-            foreach ((array)$batch as $row) { $all[] = (array)$row; }
-            $count = count((array)$batch);
-            $offset += $count;
-        } while ($count === 200 && $offset < 5000);
-        return $all;
+        if ($source === 'projects') {
+            if (!$this->uapm_ready()) { return array(); }
+            $all = array();
+            $offset = 0;
+            do {
+                $batch = UAPM_Projects::get_all(array('limit'=>200,'offset'=>$offset,'orderby'=>'id','order'=>'DESC'));
+                foreach ((array)$batch as $row) { $all[] = (array)$row; }
+                $count = count((array)$batch);
+                $offset += $count;
+            } while ($count === 200 && $offset < 5000);
+            return $all;
+        }
+        if ($source === 'wc_orders' && function_exists('wc_get_orders')) {
+            $orders = wc_get_orders(array('limit'=>500,'orderby'=>'date','order'=>'DESC','return'=>'objects','status'=>array_keys(wc_get_order_statuses())));
+            $out = array();
+            foreach ((array)$orders as $order) {
+                if (!is_object($order)) { continue; }
+                $items = array();
+                foreach ($order->get_items() as $item) { $items[] = $item->get_name() . ' × ' . $item->get_quantity(); }
+                $out[] = array(
+                    'id'=>$order->get_id(),'number'=>$order->get_order_number(),'status'=>$order->get_status(),
+                    'total'=>$order->get_total(),'currency'=>$order->get_currency(),'date_created'=>$order->get_date_created() ? $order->get_date_created()->date_i18n('Y-m-d H:i:s') : '',
+                    'date_paid'=>$order->get_date_paid() ? $order->get_date_paid()->date_i18n('Y-m-d H:i:s') : '',
+                    'customer_id'=>$order->get_customer_id(),'billing_email'=>$order->get_billing_email(),
+                    'billing_name'=>trim($order->get_billing_first_name().' '.$order->get_billing_last_name()),
+                    'payment_method'=>$order->get_payment_method_title(),'transaction_id'=>$order->get_transaction_id(),
+                    'items'=>implode('; ', $items)
+                );
+            }
+            return $out;
+        }
+        if ($source === 'wc_products' && function_exists('wc_get_products')) {
+            $products = wc_get_products(array('limit'=>500,'orderby'=>'date','order'=>'DESC','status'=>array('publish','draft','private')));
+            $out = array();
+            foreach ((array)$products as $product) {
+                if (!is_object($product)) { continue; }
+                $out[] = array(
+                    'id'=>$product->get_id(),'name'=>$product->get_name(),'sku'=>$product->get_sku(),
+                    'type'=>$product->get_type(),'status'=>get_post_status($product->get_id()),
+                    'price'=>$product->get_price(),'regular_price'=>$product->get_regular_price(),
+                    'sale_price'=>$product->get_sale_price(),'stock_status'=>$product->get_stock_status(),
+                    'stock_quantity'=>$product->get_stock_quantity(),'date_created'=>$product->get_date_created() ? $product->get_date_created()->date_i18n('Y-m-d H:i:s') : '',
+                    'permalink'=>$product->get_permalink()
+                );
+            }
+            return $out;
+        }
+        if ($source === 'users') {
+            $users = get_users(array('number'=>500,'orderby'=>'registered','order'=>'DESC'));
+            $out = array();
+            foreach ($users as $user) {
+                $out[] = array('id'=>$user->ID,'display_name'=>$user->display_name,'user_login'=>$user->user_login,'user_email'=>$user->user_email,'roles'=>implode(', ',(array)$user->roles),'user_registered'=>$user->user_registered,'posts_count'=>count_user_posts($user->ID));
+            }
+            return $out;
+        }
+        if ($source === 'comments') {
+            $comments = get_comments(array('number'=>500,'orderby'=>'comment_date','order'=>'DESC','status'=>'all'));
+            $out = array();
+            foreach ($comments as $comment) {
+                $out[] = array('id'=>$comment->comment_ID,'post_title'=>get_the_title($comment->comment_post_ID),'author'=>$comment->comment_author,'author_email'=>$comment->comment_author_email,'content'=>$comment->comment_content,'approved'=>$comment->comment_approved,'date'=>$comment->comment_date,'type'=>$comment->comment_type);
+            }
+            return $out;
+        }
+        $post_type = 'post';
+        if ($source === 'pages') { $post_type = 'page'; }
+        elseif ($source === 'media') { $post_type = 'attachment'; }
+        elseif ($source === 'hp_listings') { $post_type = 'hp_listing'; }
+        elseif (strpos($source, 'cpt_') === 0) { $post_type = sanitize_key(substr($source, 4)); }
+        if (!post_type_exists($post_type)) { return array(); }
+        $query = new WP_Query(array('post_type'=>$post_type,'post_status'=>array('publish','private','draft','pending'),'posts_per_page'=>500,'orderby'=>'date','order'=>'DESC','no_found_rows'=>true));
+        $out = array();
+        foreach ($query->posts as $post) {
+            $out[] = array(
+                'id'=>$post->ID,'title'=>$post->post_title,'content'=>wp_strip_all_tags($post->post_content),
+                'excerpt'=>$post->post_excerpt,'status'=>$post->post_status,'type'=>$post->post_type,
+                'author'=>get_the_author_meta('display_name',$post->post_author),'slug'=>$post->post_name,
+                'date'=>$post->post_date,'modified'=>$post->post_modified,'permalink'=>get_permalink($post),
+                'comment_count'=>$post->comment_count
+            );
+        }
+        return $out;
     }
 
     private function cell($row, $key) {
@@ -212,7 +350,7 @@ final class UA_Report_Builder {
         $selected = $report ? json_decode($report['fields'], true) : array('name','version','github_repository','status');
         if (!is_array($selected)) { $selected = array(); }
         $message = sanitize_key($_GET['message'] ?? '');
-        echo '<div class="wrap uarb-wrap"><h1>UA Report Builder</h1>';
+        echo '<div class="wrap uarb-wrap"><h1>UA Report Builder</h1><p class="description">Окремий конструктор звітів WordPress, WooCommerce, HivePress та UA Project Manager.</p>';
         if ($message) {
             $messages = array('saved'=>'Звіт збережено.','deleted'=>'Звіт видалено.','updated'=>'Дані проєкту оновлено.','missing'=>'Вкажіть назву та хоча б одне поле.','update_error'=>'Не вдалося оновити проєкт через API UAPM.');
             if (isset($messages[$message])) { echo '<div class="notice notice-info is-dismissible"><p>'.esc_html($messages[$message]).'</p></div>'; }
@@ -240,7 +378,7 @@ final class UA_Report_Builder {
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="uarb_save_report"><input type="hidden" name="report_id" value="'.$edit_id.'">';
             wp_nonce_field('uarb_save_report');
             echo '<p><label><strong>Назва звіту</strong><br><input class="regular-text" required name="title" value="'.esc_attr($report['title'] ?? '').'"></label></p>';
-            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="window.location.href=this.value===&quot;payments&quot;?&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=payments')).'&quot;:&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=projects')).'&quot;"><option value="projects" '.selected($source,'projects',false).'>Проєкти</option><option value="payments" '.selected($source,'payments',false).'>Платежі</option></select></label></p>';
+            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="window.location.href=this.value?&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=')).'&quot;+this.value:&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1')).'&quot;">'; foreach ($this->available_sources() as $source_key=>$source_label) { echo '<option value="'.esc_attr($source_key).'" '.selected($source,$source_key,false).'>'.esc_html($source_label).'</option>'; } echo '</select></label></p>';';
             echo '<h3>Оберіть поля звіту</h3><div class="uarb-fields">';
             foreach ($fields as $key=>$label) {
                 echo '<label draggable="true" data-uarb-field="1"><input type="checkbox" name="fields[]" value="'.esc_attr($key).'" '.checked(in_array($key,$selected,true),true,false).'>'.esc_html($label).' <span class="description">↕</span></label>';
