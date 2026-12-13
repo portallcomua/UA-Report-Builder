@@ -320,7 +320,7 @@ final class UA_Report_Builder {
         elseif ($source === 'hp_listings') { $post_type = 'hp_listing'; }
         elseif (strpos($source, 'cpt_') === 0) { $post_type = sanitize_key(substr($source, 4)); }
         if (!post_type_exists($post_type)) { return array(); }
-        $query = new WP_Query(array('post_type'=>$post_type,'post_status'=>array('publish','private','draft','pending'),'posts_per_page'=>500,'orderby'=>'date','order'=>'DESC','no_found_rows'=>true));
+        $query = new WP_Query(array('post_type'=>$post_type,'post_status'=>array('publish','private','draft','pending','inherit'),'posts_per_page'=>500,'orderby'=>'date','order'=>'DESC','no_found_rows'=>true));
         $out = array();
         foreach ($query->posts as $post) {
             $out[] = array(
