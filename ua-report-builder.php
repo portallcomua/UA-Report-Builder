@@ -75,7 +75,8 @@ final class UA_Report_Builder {
     public function admin_menu() {
         if (!$this->can_manage()) { return; }
         $parent = $this->uapm_ready() ? 'uapm' : 'tools.php';
-        add_submenu_page($parent, 'Конструктор звітів', 'Конструктор звітів', 'manage_options', 'ua-report-builder', array($this, 'render'));
+        $capability = current_user_can('manage_options') ? 'manage_options' : (current_user_can('uapm_manage_projects') ? 'uapm_manage_projects' : 'uapm_manage_payments');
+        add_submenu_page($parent, 'Конструктор звітів', 'Конструктор звітів', $capability, 'ua-report-builder', array($this, 'render'));
     }
 
     public function dependency_notice() {
