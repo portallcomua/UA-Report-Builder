@@ -3,7 +3,7 @@
  * Plugin Name: UA Report Builder
  * Plugin URI: https://github.com/portallcomua/UA-Report-Builder
  * Description: Visual report builder for UA Project Manager with form/table views, safe project editing and print-ready reports.
- * Version: 1.0.0
+ * Version: 1.1.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua/
  * Requires at least: 6.0
@@ -14,12 +14,12 @@
 
 if (!defined('ABSPATH')) { exit; }
 
-define('UARB_VERSION', '1.0.0');
+define('UARB_VERSION', '1.1.0');
 define('UARB_FILE', __FILE__);
 define('UARB_PATH', plugin_dir_path(__FILE__));
 
 final class UA_Report_Builder {
-    const DB_VERSION = '1.0.0';
+    const DB_VERSION = '1.1.0';
     const TABLE_SUFFIX = 'uarb_reports';
 
     private static $instance = null;
@@ -126,8 +126,8 @@ final class UA_Report_Builder {
     }
 
     public function dependency_notice() {
-        if (!$this->can_manage()) { return; }
-        echo '<div class="notice notice-warning"><p><strong>UA Report Builder:</strong> UA Project Manager не активний. Звіти WordPress, WooCommerce та HivePress доступні незалежно від UAPM; джерела UAPM приховані.</p></div>';
+        if (!$this->can_manage() || $this->uapm_ready() || !isset($_GET['page']) || sanitize_key($_GET['page']) !== 'ua-report-builder') { return; }
+        echo '<div class="notice notice-info"><p><strong>UA Report Builder:</strong> UAPM не активний. Джерела WordPress, WooCommerce та HivePress працюють автономно; джерела UAPM тимчасово недоступні.</p></div>';
     }
 
     private function fields($source) {
@@ -139,6 +139,7 @@ final class UA_Report_Builder {
                 'payment_method' => 'Спосіб оплати', 'paid_at' => 'Дата оплати', 'created_at' => 'Створено'
             );
         }
+        if ($source === 'hp_listings') { return array('id'=>'ID оголошення','title'=>'Назва','content'=>'Опис','excerpt'=>'Короткий опис','status'=>'Статус','author'=>'Автор','date'=>'Дата створення','modified'=>'Дата зміни','permalink'=>'Посилання','terms'=>'Категорії / таксономії','hp_attributes'=>'Атрибути HivePress','custom_fields'=>'Додаткові поля'); }
         if ($source === 'wc_orders') {
             return array('id'=>'ID замовлення','number'=>'Номер','status'=>'Статус','total'=>'Сума','currency'=>'Валюта','date_created'=>'Дата створення','date_paid'=>'Дата оплати','customer_id'=>'ID клієнта','billing_email'=>'Email покупця','billing_name'=>'Покупець','payment_method'=>'Метод оплати','transaction_id'=>'ID транзакції','items'=>'Товари');
         }
@@ -166,7 +167,7 @@ final class UA_Report_Builder {
             'id'=>'ID','title'=>'Заголовок','content'=>'Вміст','excerpt'=>'Короткий опис',
             'status'=>'Статус','type'=>'Тип','author'=>'Автор','slug'=>'Slug',
             'date'=>'Дата публікації','modified'=>'Дата зміни','permalink'=>'Посилання',
-            'comment_count'=>'Кількість коментарів'
+            'comment_count'=>'Кількість коментарів','terms'=>'Категорії / таксономії','custom_fields'=>'Додаткові поля (публічні meta)'
         );
     }
 
@@ -191,7 +192,8 @@ final class UA_Report_Builder {
         $id = absint($_POST['report_id'] ?? 0);
         $title = sanitize_text_field(wp_unslash($_POST['title'] ?? ''));
         $source = sanitize_key(wp_unslash($_POST['source'] ?? 'projects'));
-        if (!in_array($source, array('projects','payments'), true)) { $source = 'projects'; }
+        $available_sources = array_keys($this->available_sources());
+        if (!in_array($source, $available_sources, true)) { $source = 'posts'; }
         $allowed = array_keys($this->fields($source));
         $selected = array_map('sanitize_key', (array) ($_POST['fields'] ?? array()));
         $selected = array_values(array_unique(array_intersect($selected, $allowed)));
@@ -327,12 +329,39 @@ final class UA_Report_Builder {
                 'excerpt'=>$post->post_excerpt,'status'=>$post->post_status,'type'=>$post->post_type,
                 'author'=>get_the_author_meta('display_name',$post->post_author),'slug'=>$post->post_name,
                 'date'=>$post->post_date,'modified'=>$post->post_modified,'permalink'=>get_permalink($post),
-                'comment_count'=>$post->comment_count
+                'comment_count'=>$post->comment_count,
+                'terms'=>$this->post_terms($post->ID, $post->post_type),
+                'custom_fields'=>$this->safe_post_meta($post->ID, false),
+                'hp_attributes'=>$this->safe_post_meta($post->ID, true)
             );
         }
         return $out;
     }
 
+    private function post_terms($post_id, $post_type) {
+        $taxonomies = get_object_taxonomies($post_type, 'names');
+        if (!$taxonomies) { return ''; }
+        $terms = wp_get_object_terms($post_id, $taxonomies, array('fields'=>'names'));
+        return is_wp_error($terms) ? '' : implode(', ', (array)$terms);
+    }
+
+    private function safe_post_meta($post_id, $hivepress_only = false) {
+        $meta = get_post_meta($post_id);
+        $out = array();
+        foreach ($meta as $key => $values) {
+            $lower = strtolower((string)$key);
+            if (preg_match('/password|passwd|token|secret|api.?key|authorization|session/i', $lower)) { continue; }
+            if ($hivepress_only && strpos($lower, '_hp_') !== 0 && strpos($lower, 'hp_') !== 0) { continue; }
+            if (!$hivepress_only && strpos($key, '_') === 0) { continue; }
+            $clean = array();
+            foreach ((array)$values as $value) {
+                if (is_scalar($value)) { $clean[] = (string)$value; }
+                elseif (is_array($value)) { $clean[] = wp_json_encode($value); }
+            }
+            if ($clean) { $out[$key] = implode(', ', $clean); }
+        }
+        return $out ? wp_json_encode($out, JSON_UNESCAPED_UNICODE) : '';
+    }
     private function cell($row, $key) {
         $value = isset($row[$key]) ? $row[$key] : '';
         if (is_scalar($value)) { return (string)$value; }
@@ -344,10 +373,11 @@ final class UA_Report_Builder {
         $id = absint($_GET['report'] ?? 0);
         $report = $id ? $this->report($id) : null;
         $editing = isset($_GET['edit']);
-        $source = $report ? $report['source'] : sanitize_key($_GET['source'] ?? 'projects');
-        if (!in_array($source, array('projects','payments'), true)) { $source = 'projects'; }
+        $source = $report ? $report['source'] : sanitize_key($_GET['source'] ?? ($this->uapm_ready() ? 'projects' : 'posts'));
+        $available_sources = array_keys($this->available_sources());
+        if (!in_array($source, $available_sources, true)) { $source = 'posts'; }
         $fields = $this->fields($source);
-        $selected = $report ? json_decode($report['fields'], true) : array('name','version','github_repository','status');
+        $selected = $report ? json_decode($report['fields'], true) : ($source === 'projects' ? array('name','version','github_repository','status') : array('title','date','author','status'));
         if (!is_array($selected)) { $selected = array(); }
         $message = sanitize_key($_GET['message'] ?? '');
         echo '<div class="wrap uarb-wrap"><h1>UA Report Builder</h1><p class="description">Окремий конструктор звітів WordPress, WooCommerce, HivePress та UA Project Manager.</p>';
@@ -378,7 +408,11 @@ final class UA_Report_Builder {
             echo '<form method="post" action="'.esc_url(admin_url('admin-post.php')).'"><input type="hidden" name="action" value="uarb_save_report"><input type="hidden" name="report_id" value="'.$edit_id.'">';
             wp_nonce_field('uarb_save_report');
             echo '<p><label><strong>Назва звіту</strong><br><input class="regular-text" required name="title" value="'.esc_attr($report['title'] ?? '').'"></label></p>';
-            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="window.location.href=this.value?&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1&source=')).'&quot;+this.value:&quot;'.esc_js(admin_url('admin.php?page=ua-report-builder&new=1')).'&quot;">'; foreach ($this->available_sources() as $source_key=>$source_label) { echo '<option value="'.esc_attr($source_key).'" '.selected($source,$source_key,false).'>'.esc_html($source_label).'</option>'; } echo '</select></label></p>';';
+            echo '<p><label><strong>Джерело даних</strong><br><select name="source" onchange="window.location.href=&quot;admin.php?page=ua-report-builder&amp;new=1&amp;source=&quot;+this.value">';
+            foreach ($this->available_sources() as $source_key=>$source_label) {
+                echo '<option value="'.esc_attr($source_key).'" '.selected($source,$source_key,false).'>'.esc_html($source_label).'</option>';
+            }
+            echo '</select></label></p>';
             echo '<h3>Оберіть поля звіту</h3><div class="uarb-fields">';
             foreach ($fields as $key=>$label) {
                 echo '<label draggable="true" data-uarb-field="1"><input type="checkbox" name="fields[]" value="'.esc_attr($key).'" '.checked(in_array($key,$selected,true),true,false).'>'.esc_html($label).' <span class="description">↕</span></label>';
