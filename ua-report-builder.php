@@ -69,13 +69,12 @@ final class UA_Report_Builder {
     private function can_manage() {
         return current_user_can('manage_options') ||
             current_user_can('manage_woocommerce') ||
-            current_user_can('edit_others_posts') ||
             current_user_can('uapm_manage_projects') ||
             current_user_can('uapm_manage_payments');
     }
 
     private function menu_capability() {
-        foreach (array('manage_options','manage_woocommerce','edit_others_posts','uapm_manage_projects','uapm_manage_payments') as $cap) {
+        foreach (array('manage_options','manage_woocommerce','uapm_manage_projects','uapm_manage_payments') as $cap) {
             if (current_user_can($cap)) { return $cap; }
         }
         return 'manage_options';
