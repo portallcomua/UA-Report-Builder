@@ -3,11 +3,11 @@ Contributors: uaserver
 Tags: reports, reporting, project-management, analytics
 Requires at least: 6.0
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Visual report builder for UA Project Manager. Includes saved report layouts, form/table views, print layout and guarded editing of approved project fields.
+Independent WordPress report builder with a dedicated admin menu. Integrates with WordPress content, users, comments, custom post types, WooCommerce orders/products, HivePress listings and optional UA Project Manager sources.
 
 == Description ==
 
@@ -21,15 +21,15 @@ Payment reports are read-only and query the documented UAPM payments table. Paym
 
 1. Upload the ZIP through Plugins > Add New > Upload Plugin.
 2. Activate UA Report Builder.
-3. Open UA Project Manager > Конструктор звітів (or Tools if UAPM is unavailable).
+3. Open the standalone UA Report Builder menu in the WordPress admin sidebar.
 
 == Important testing notes ==
 
-Version 1.0.0 is the initial real-site test build. Payment reports are read-only and show up to 500 latest payment rows. Project reports read up to 5,000 projects. Date-range analytics, Excel export, field resizing/free positioning and bulk editing are not included in this initial build and should be added after live-site validation.
+Version 1.1.0 adds a standalone top-level admin menu, WordPress content/users/comments/custom post type sources, WooCommerce CRUD-based order and product sources, and HivePress listing support. WooCommerce and HivePress sources appear only when their plugins are active. WordPress post reports include taxonomies and filtered public custom fields; HivePress reports include filtered HivePress metadata. Reports are read-only except for the existing allowlisted UAPM project edit flow. Date-range analytics, Excel export, field resizing/free positioning and bulk editing are not included yet.
 
 == Changelog ==
 
-= 1.0.0 =
+= 1.1.0 =
 * Initial independent report builder.
 * Own uarb_reports table.
 * Project and payment report sources.
